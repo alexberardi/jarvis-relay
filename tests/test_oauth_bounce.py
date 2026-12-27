@@ -39,10 +39,35 @@ class TestOAuthBounce:
         assert "code=abc" in location
         assert "&code=" in location  # appended with & not ?
 
-    def test_missing_code_returns_422(self, client: TestClient):
+    def test_missing_code_and_error_returns_400(self, client: TestClient):
         state = _encode_state("csrf123", "jarvis://auth-complete")
         resp = client.get(f"/oauth/bounce?state={state}")
-        assert resp.status_code == 422
+        assert resp.status_code == 400
+
+    def test_error_passed_through(self, client: TestClient):
+        """A provider's refusal (no code) reaches the app instead of a 422."""
+        state = _encode_state("csrf123", "jarvis://auth-complete")
+        resp = client.get(
+            f"/oauth/bounce?error=access_denied&error_description=AADSTS65001+needs+admin&state={state}"
+        )
+        assert resp.status_code == 302
+        location = resp.headers["location"]
+        assert location.startswith("jarvis://auth-complete?")
+        assert "error=access_denied" in location
+        assert "error_description=AADSTS65001+needs+admin" in location
+        assert "state=csrf123" in location
+        assert "code=" not in location
+
+    def test_error_without_description(self, client: TestClient):
+        state = _encode_state("csrf123", "jarvis://auth-complete")
+        resp = client.get(f"/oauth/bounce?error=access_denied&state={state}")
+        assert resp.status_code == 302
+        assert "error_description" not in resp.headers["location"]
+
+    def test_error_with_invalid_state_returns_400(self, client: TestClient):
+        state = _encode_state("csrf123", "https://evil.com/steal")
+        resp = client.get(f"/oauth/bounce?error=access_denied&state={state}")
+        assert resp.status_code == 400
 
     def test_missing_state_returns_422(self, client: TestClient):
         resp = client.get("/oauth/bounce?code=abc123")

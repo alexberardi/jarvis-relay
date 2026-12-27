@@ -130,8 +130,10 @@ def decode_oauth_state(raw_state: str) -> tuple[str, str]:
 
 @app.get("/oauth/bounce")
 async def oauth_bounce(
-    code: str = Query(...),
     state: str = Query(...),
+    code: str | None = Query(None),
+    error: str | None = Query(None),
+    error_description: str | None = Query(None),
 ):
     """Bounce an OAuth callback to a client app's custom URI scheme.
 
@@ -141,11 +143,20 @@ async def oauth_bounce(
 
     State format: base64url({"t": "<csrf_token>", "r": "<redirect_uri>"})
 
-    No tokens are exchanged — just the auth code is forwarded. The client app
+    No tokens are exchanged — just the auth code (or the provider's error and
+    error_description, e.g. a refused consent) is forwarded. The client app
     handles the token exchange locally.
     """
     csrf_token, redirect_uri = decode_oauth_state(state)
-    params = urlencode({"code": code, "state": csrf_token})
+    if code is not None:
+        params = urlencode({"code": code, "state": csrf_token})
+    elif error is not None:
+        fwd = {"error": error}
+        if error_description is not None:
+            fwd["error_description"] = error_description
+        params = urlencode({**fwd, "state": csrf_token})
+    else:
+        raise HTTPException(status_code=400, detail="Missing code or error")
 
     # Append params to redirect URI (handle existing query string)
     separator = "&" if "?" in redirect_uri else "?"
