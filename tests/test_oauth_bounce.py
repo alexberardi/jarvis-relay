@@ -65,9 +65,19 @@ class TestOAuthBounce:
         assert "error_description" not in resp.headers["location"]
 
     def test_error_with_invalid_state_returns_400(self, client: TestClient):
-        state = _encode_state("csrf123", "https://evil.com/steal")
+        state = _encode_state("csrf123", "javascript:alert(1)")
         resp = client.get(f"/oauth/bounce?error=access_denied&state={state}")
         assert resp.status_code == 400
+
+    def test_error_forwarded_to_https_home(self, client: TestClient):
+        state = _encode_state("csrf123", "https://home.example/api/v0/accounts/oauth/callback")
+        resp = client.get(
+            f"/oauth/bounce?error=access_denied&state={state}", follow_redirects=False
+        )
+        assert resp.status_code == 302
+        assert resp.headers["location"] == (
+            "https://home.example/api/v0/accounts/oauth/callback?error=access_denied&state=csrf123"
+        )
 
     def test_missing_state_returns_422(self, client: TestClient):
         resp = client.get("/oauth/bounce?code=abc123")
