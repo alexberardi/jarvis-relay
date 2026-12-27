@@ -93,9 +93,11 @@ async def health():
 _ALLOWED_SCHEMES = {"jarvis", "exp", "myapp"}
 # A home's Jarvis (public https URL or LAN http URL) is also a valid target.
 # shortcut: any http(s) host is accepted, so this is an open redirect that
-# carries a code. That is safe only because the code alone is useless: Google
-# and Microsoft codes need the PKCE verifier (/oauth/token refuses without one)
-# and Spotify codes are PKCE too. Revisit if a non-PKCE provider uses the bounce.
+# carries a code. PKCE stops a third party who only intercepts a code (Google
+# and Microsoft codes need the verifier; /oauth/token refuses without one), but
+# NOT an attacker who starts the flow with their own verifier and return URL and
+# phishes a victim into consenting. Closing that needs the bounce or the token
+# exchange bound to a registered home (e.g. a household JWT); pending a decision.
 _WEB_SCHEMES = {"http", "https"}
 # jarvisd's state is base64 of {"t": csrf, "r": url}; real ones are ~200 chars.
 _MAX_STATE_LEN = 2048
