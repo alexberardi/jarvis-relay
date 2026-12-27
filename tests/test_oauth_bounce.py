@@ -97,19 +97,66 @@ class TestOAuthBounce:
         resp = client.get(f"/oauth/bounce?code=abc&state={raw}")
         assert resp.status_code == 400
 
-    def test_redirects_to_home_https(self, client: TestClient):
+    def test_https_home_gets_confirm_page_not_redirect(self, client: TestClient):
         cb = "https://home.example/api/v0/accounts/oauth/callback"
         state = _encode_state("csrf123", cb)
         resp = client.get(f"/oauth/bounce?code=abc&state={state}")
-        assert resp.status_code == 302
-        assert resp.headers["location"] == f"{cb}?code=abc&state=csrf123"
+        assert resp.status_code == 200
+        assert "location" not in resp.headers
+        page = resp.text
+        assert "Finish signing in to Jarvis at" in page
+        assert "home.example</" in page
+        assert "Not you? Close this page; nothing was shared" in page
+        assert '<form method="get" action="https://home.example/api/v0/accounts/oauth/callback">' in page
+        assert '<input type="hidden" name="code" value="abc">' in page
+        assert '<input type="hidden" name="state" value="csrf123">' in page
+        assert "<script" not in page.lower()
+        # The code rides only in the form, never in a link a click or Referer could leak.
+        assert "href" not in page and "code=abc" not in page
 
-    def test_redirects_to_lan_http(self, client: TestClient):
-        cb = "http://192.168.1.20:7701/gw/api/v0/accounts/oauth/callback"
+    def test_confirm_page_headers(self, client: TestClient):
+        state = _encode_state("csrf123", "https://home.example/cb")
+        resp = client.get(f"/oauth/bounce?code=abc&state={state}")
+        csp = resp.headers["content-security-policy"]
+        assert "default-src 'none'" in csp
+        assert "script-src" not in csp  # falls back to 'none'
+        assert "frame-ancestors 'none'" in csp
+        assert "'unsafe-inline'" not in csp
+        assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        assert resp.headers["x-frame-options"] == "DENY"
+        assert resp.headers["content-type"].startswith("text/html")
+
+    def test_lan_http_confirm_page_keeps_port_and_query(self, client: TestClient):
+        cb = "http://192.168.1.20:7701/gw/api/v0/accounts/oauth/callback?x=1&y=a%26b"
         state = _encode_state("csrf123", cb)
         resp = client.get(f"/oauth/bounce?code=abc&state={state}")
-        assert resp.status_code == 302
-        assert resp.headers["location"] == f"{cb}?code=abc&state=csrf123"
+        assert resp.status_code == 200
+        page = resp.text
+        assert "192.168.1.20:7701</" in page
+        # A GET form drops the action's query, so it rides as hidden fields.
+        assert 'action="http://192.168.1.20:7701/gw/api/v0/accounts/oauth/callback"' in page
+        assert '<input type="hidden" name="x" value="1">' in page
+        assert '<input type="hidden" name="y" value="a&amp;b">' in page
+        assert '<input type="hidden" name="code" value="abc">' in page
+
+    def test_confirm_page_escapes_html(self, client: TestClient):
+        state = _encode_state('"><b>t', "https://home.example/cb?q=%22%3E%3Cscript%3E")
+        resp = client.get(f"/oauth/bounce?code=%22%3E%3Cimg&state={state}")
+        assert resp.status_code == 200
+        assert "<script>" not in resp.text and "<img" not in resp.text and "<b>" not in resp.text
+
+    def test_code_not_in_access_log(self, client: TestClient):
+        import logging
+        from app.main import _RedactBounceQuery
+        rec = logging.LogRecord(
+            "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+            ("1.2.3.4:5", "GET", "/oauth/bounce?code=SECRET&state=x", "1.1", 200), None,
+        )
+        assert _RedactBounceQuery().filter(rec) is True
+        assert "SECRET" not in rec.getMessage()
+        assert "/oauth/bounce" in rec.getMessage()
+        assert _RedactBounceQuery in {type(f) for f in logging.getLogger("uvicorn.access").filters}
 
     @pytest.mark.parametrize("bad", [
         "javascript:alert(1)",

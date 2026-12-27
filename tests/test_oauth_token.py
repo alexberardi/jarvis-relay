@@ -5,6 +5,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import httpx
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,9 +29,15 @@ EXCHANGE = {
 }
 
 
+def _jwt_headers(household_id: str = "test-household-123") -> dict[str, str]:
+    token = jwt.encode({"household_id": household_id, "exp": 9999999999}, "test-secret-key", algorithm="HS256")
+    return {"Authorization": f"Bearer {token}", "X-Household-Id": household_id}
+
+
 @pytest.fixture
 def client():
-    return TestClient(app)
+    # POST /oauth/token needs the household JWT /v1/register mints; every test sends one.
+    return TestClient(app, headers=_jwt_headers())
 
 
 def _form(req: httpx.Request) -> dict[str, str]:
@@ -149,9 +156,41 @@ class TestOAuthTokenExchange:
             for _ in range(6)
         ]
         assert codes == [200] * 5 + [429]
-        # Another IP is unaffected.
+        # Another IP (and household) is unaffected.
         other = client.post(
-            "/oauth/token?provider=google", data=EXCHANGE, headers={"Fly-Client-IP": "203.0.113.10"}
+            "/oauth/token?provider=google", data=EXCHANGE,
+            headers={**_jwt_headers("other-home"), "Fly-Client-IP": "203.0.113.10"},
+        )
+        assert other.status_code == 200
+
+    @pytest.mark.parametrize("headers", [
+        {},
+        {"X-Household-Id": "test-household-123"},
+        {"Authorization": _jwt_headers()["Authorization"]},
+        {"Authorization": "Bearer not-a-jwt", "X-Household-Id": "test-household-123"},
+        {**_jwt_headers("other-home"), "X-Household-Id": "test-household-123"},
+    ])
+    def test_household_jwt_required(self, httpx_mock, headers):
+        resp = TestClient(app).post("/oauth/token?provider=google", data=EXCHANGE, headers=headers)
+        assert resp.status_code == 401
+        assert httpx_mock.get_requests() == []
+
+    def test_liveness_probe_needs_no_jwt(self):
+        assert TestClient(app).get("/oauth/token?provider=google").status_code == 200
+
+    def test_rate_limited_per_household(self, client, httpx_mock):
+        httpx_mock.add_response(url=GOOGLE_TOKEN_URL, method="POST", json=TOKEN_JSON, is_reusable=True)
+        codes = [
+            client.post(
+                "/oauth/token?provider=google", data=EXCHANGE, headers={"Fly-Client-IP": f"203.0.113.{i}"}
+            ).status_code
+            for i in range(6)
+        ]
+        assert codes == [200] * 5 + [429]
+        # Another household on a fresh IP is unaffected.
+        other = client.post(
+            "/oauth/token?provider=google", data=EXCHANGE,
+            headers={**_jwt_headers("other-home"), "Fly-Client-IP": "198.51.100.1"},
         )
         assert other.status_code == 200
 

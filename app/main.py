@@ -1,16 +1,18 @@
 """Jarvis Relay — stateless Expo Push proxy + OAuth bounce."""
 
 import base64
+import hashlib
+import html
 import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
 import httpx
 import jwt as jwt_lib
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.alert_service import send_alert
@@ -76,6 +78,19 @@ app = FastAPI(title="jarvis-relay", lifespan=lifespan)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+class _RedactBounceQuery(logging.Filter):
+    """Keep OAuth codes out of uvicorn's access log: drop /oauth/bounce's query."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) > 2 and str(args[2]).startswith("/oauth/bounce?"):
+            record.args = (*args[:2], "/oauth/bounce?[redacted]", *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactBounceQuery())
+
+
 # ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
@@ -92,12 +107,10 @@ async def health():
 # Custom schemes allowed for the mobile app bounce.
 _ALLOWED_SCHEMES = {"jarvis", "exp", "myapp"}
 # A home's Jarvis (public https URL or LAN http URL) is also a valid target.
-# shortcut: any http(s) host is accepted, so this is an open redirect that
-# carries a code. PKCE stops a third party who only intercepts a code (Google
-# and Microsoft codes need the verifier; /oauth/token refuses without one), but
-# NOT an attacker who starts the flow with their own verifier and return URL and
-# phishes a victim into consenting. Closing that needs the bounce or the token
-# exchange bound to a registered home (e.g. a household JWT); pending a decision.
+# Any http(s) host is accepted, so a code never goes there straight away: the
+# user confirms the host on a page first (_confirm_page), and /oauth/token only
+# answers a registered household's JWT. Registration is open, so this raises the
+# bar on consent phishing rather than closing it (see README).
 _WEB_SCHEMES = {"http", "https"}
 # jarvisd's state is base64 of {"t": csrf, "r": url}; real ones are ~200 chars.
 _MAX_STATE_LEN = 2048
@@ -154,6 +167,50 @@ def decode_oauth_state(raw_state: str) -> tuple[str, str]:
     return csrf, redirect_uri
 
 
+_CONFIRM_CSS = (
+    "body{font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem}"
+    ".host{font-size:2rem;font-weight:700;word-break:break-all}"
+    "button{font-size:1.2rem;padding:.6rem 1.6rem}"
+)
+_CONFIRM_HEADERS = {
+    # No script at all; the one inline style is pinned by its hash.
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'sha256-"
+        + base64.b64encode(hashlib.sha256(_CONFIRM_CSS.encode()).digest()).decode()
+        + "'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "Cache-Control": "no-store",
+    "Pragma": "no-cache",
+    "Referrer-Policy": "no-referrer",  # the page's own URL holds the code
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _confirm_page(target, params: dict[str, str]) -> HTMLResponse:
+    """'Finish signing in to Jarvis at <host>?' with a Continue form to the home.
+
+    A GET form (jarvisd's callback is a GET) drops the action's query, so the
+    target's own query rides along as hidden fields; the code is only ever a
+    form field, never a link.
+    """
+    fields = [*parse_qsl(target.query, keep_blank_values=True), *params.items()]
+    inputs = "".join(
+        f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">' for k, v in fields
+    )
+    action = target._replace(query="", fragment="").geturl()
+    page = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>Finish signing in to Jarvis</title><style>{_CONFIRM_CSS}</style></head><body>"
+        f'<p>Finish signing in to Jarvis at</p><p class="host">{html.escape(target.netloc)}</p>'
+        f'<form method="get" action="{html.escape(action)}">{inputs}'
+        "<button type=\"submit\">Continue</button></form>"
+        "<p>Not you? Close this page; nothing was shared.</p></body></html>"
+    )
+    return HTMLResponse(page, headers=_CONFIRM_HEADERS)
+
+
 @app.get("/oauth/bounce")
 async def oauth_bounce(
     state: str = Query(...),
@@ -185,12 +242,14 @@ async def oauth_bounce(
     else:
         raise HTTPException(status_code=400, detail="Missing code or error")
 
+    parsed = urlparse(redirect_uri)
+    logger.info("OAuth bounce: %s → %s", parsed.scheme, parsed.hostname or "-")
+    if code is not None and parsed.scheme.lower() in _WEB_SCHEMES:
+        return _confirm_page(parsed, {"code": code, "state": csrf_token})
+
     # Append params to redirect URI (handle existing query string)
     separator = "&" if "?" in redirect_uri else "?"
     target = f"{redirect_uri}{separator}{params}"
-
-    parsed = urlparse(redirect_uri)
-    logger.info("OAuth bounce: %s → %s", parsed.scheme, parsed.hostname or "-")
     return RedirectResponse(url=target, status_code=302)
 
 
@@ -232,8 +291,22 @@ async def oauth_token_probe(provider: str | None = None):
     return {"provider": provider, "configured": True}
 
 
+def _token_household(
+    authorization: str | None = Header(None),
+    x_household_id: str | None = Header(None, alias="X-Household-Id"),
+) -> str:
+    """The /v1/send household JWT check, but a missing header is a 401, not a 422."""
+    if not authorization or not x_household_id:
+        raise HTTPException(status_code=401, detail="Household JWT required (POST /v1/register)")
+    return validate_household_jwt(authorization, x_household_id)
+
+
 @app.post("/oauth/token")
-async def oauth_token(request: Request, provider: str | None = None):
+async def oauth_token(
+    request: Request,
+    provider: str | None = None,
+    household_id: str = Depends(_token_household),
+):
     """Exchange a code (PKCE) or refresh a token with Google or Microsoft.
 
     Called by jarvisd through golang.org/x/oauth2: provider in the query,
@@ -241,10 +314,12 @@ async def oauth_token(request: Request, provider: str | None = None):
     refresh_token, client_id). Returns the provider's token JSON as is.
     Never log codes, tokens or secrets: only provider, grant and status.
     """
-    ip = _client_ip(request)
-    if not rate_limiter.check_oauth_token_limit(ip):
+    # Per IP and per household (prefixed so a household id can't share an IP's bucket).
+    keys = (_client_ip(request), f"household:{household_id}")
+    if not all(rate_limiter.check_oauth_token_limit(k) for k in keys):
         return _oauth_error(429, "rate_limited", "Token rate limit exceeded")
-    rate_limiter.record_oauth_token(ip)
+    for k in keys:
+        rate_limiter.record_oauth_token(k)
 
     creds = _provider_client(provider)
     if isinstance(creds, JSONResponse):
