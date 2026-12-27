@@ -3,7 +3,8 @@
 Stateless cloud relay for Jarvis self-hosted installations. Two responsibilities:
 
 1. **Push notifications** — Receives push requests from `jarvis-notifications`, validates household JWTs, applies rate limiting, forwards to Expo Push API for APNs/FCM delivery.
-2. **OAuth bounce** — Receives OAuth provider callbacks (e.g., Google) at an HTTPS endpoint and 302-redirects to `jarvis://auth-complete` so the mobile app intercepts the auth code. No tokens are exchanged — just a URL redirect. This solves the self-hosted OAuth problem where providers require HTTPS redirect URIs.
+2. **OAuth bounce** — Receives OAuth provider callbacks (e.g., Google) at an HTTPS endpoint and 302-redirects to the target in the state: `jarvis://auth-complete` (mobile app). For a home's Jarvis callback (its public https URL or LAN http URL) it serves a confirm page instead (host shown large, Continue form carries the code; no script, strict CSP, no-store, no-referrer; the access log drops the bounce's query). This solves the self-hosted OAuth problem where providers require HTTPS redirect URIs.
+3. **OAuth token exchange** — `POST /oauth/token?provider=google|microsoft` does the code-for-token exchange (PKCE required; household JWT required, `Authorization: Bearer` + `X-Household-Id`, else 401) and refresh for the Jarvis-owned apps, so no home holds a client secret (`GOOGLE_CLIENT_ID/SECRET`, `MICROSOFT_CLIENT_ID/SECRET`; Microsoft authority `common`). Form-encoded body as golang.org/x/oauth2 sends it; returns the provider's JSON as is. `GET /oauth/token?provider=p` is jarvisd's liveness probe (200 configured, 503 not configured). Logs name only provider, grant and status. Rate limit `RATE_LIMIT_OAUTH_TOKEN_PER_IP_PER_HOUR` (default 600), applied per IP and per household. Registration is open, so this raises the bar on consent phishing rather than closing it (README).
 
 ## Architecture
 
@@ -49,7 +50,9 @@ docker run -p 8080:8080 --env-file .env jarvis-notifications-relay
 | GET | `/health` | None | Health check |
 | POST | `/v1/register` | None | Mint a household JWT for a self-hosted install (rate-limited per IP) |
 | POST | `/v1/send` | Household JWT | Forward push notifications to Expo |
-| GET | `/oauth/bounce` | None | Redirect OAuth callback to mobile app custom scheme |
+| GET | `/oauth/bounce` | None | Redirect OAuth callback to mobile app custom scheme; confirm page for a home's http(s) callback |
+| POST | `/oauth/token?provider=` | Household JWT (rate-limited per IP and household) | Code (PKCE) / refresh token exchange with Google or Microsoft |
+| GET | `/oauth/token?provider=` | None | Liveness probe: 200 configured, 503 not configured |
 
 ### POST /v1/register
 
@@ -86,13 +89,13 @@ The returned JWT is HS256-signed with `RELAY_JWT_SECRET` and contains `{househol
 
 ### GET /oauth/bounce
 
-**No auth required.** Public endpoint — just a 302 redirect.
+**No auth required.** Public endpoint — a 302 redirect for custom schemes, a confirm page for http(s).
 
 **Query params:**
 - `code` (required) — OAuth authorization code from provider
 - `state` (required) — Base64url-encoded JSON: `{"t": "<csrf_token>", "r": "<redirect_uri>"}`
 
-**Response:** `302` redirect to `<redirect_uri>?code=xxx&state=<csrf_token>`
+**Response:** custom scheme: `302` redirect to `<redirect_uri>?code=xxx&state=<csrf_token>`. http(s): `200` confirm page whose Continue form GETs the same URL (a provider error still 302s: nothing to share).
 
 **State encoding:** The client app encodes both the CSRF token and its target redirect URI into the OAuth `state` parameter:
 ```python
@@ -103,7 +106,7 @@ state = base64.urlsafe_b64encode(json.dumps({
 }).encode()).decode().rstrip("=")
 ```
 
-The relay decodes state, validates the redirect scheme (must be a custom scheme like `jarvis://`, not `http`/`https`), and 302-redirects with the code and original CSRF token.
+The relay decodes state, validates the redirect (an allowed custom scheme, or a plain http(s) URL with a host), and redirects (or confirms) with the code and original CSRF token.
 
 **Allowed schemes:** `jarvis`, `exp`, `myapp` (configurable in `_ALLOWED_SCHEMES`)
 

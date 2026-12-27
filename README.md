@@ -13,7 +13,18 @@ without exposing the home network.
 - **Rate limiting** — in-memory per-household / per-token / burst limits with abuse
   escalation. No database; all state is in memory and resets on restart.
 - **OAuth bounce** — `/oauth/bounce` 302-redirects provider callbacks to the app's custom
-  scheme (e.g. `jarvis://auth-complete`) so self-hosted installs can use HTTPS redirect URIs.
+  scheme (e.g. `jarvis://auth-complete`), so self-hosted installs can use HTTPS redirect URIs.
+  For a home's http(s) callback it first shows a confirm page ("Finish signing in to Jarvis
+  at <host>?") and only the Continue button carries the code to the home.
+- **OAuth token exchange** — `/oauth/token` exchanges PKCE codes and refreshes tokens for the
+  Jarvis-owned Google and Microsoft apps, so no home holds a client secret. It requires the
+  household JWT from `/v1/register` (as `/v1/send` does) and is rate-limited per IP and per
+  household.
+
+  **What this does not close:** `/v1/register` stays open (any caller can mint a household
+  JWT), so an attacker can still start a sign-in with their own verifier and return URL and
+  phish a user's consent through the Jarvis-owned app. The confirm page (the user sees the
+  attacker's host) and the JWT plus per-household limit raise the bar; they do not close the gap.
 
 See [CLAUDE.md](CLAUDE.md) for the full API surface, rate-limit tables, and architecture diagrams.
 
@@ -48,6 +59,8 @@ See `.env.example` for the full list. Required:
 |----------|---------|
 | `RELAY_JWT_SECRET` | Shared secret for signing / validating household JWTs (must match `jarvis-notifications`). |
 | `EXPO_ACCESS_TOKEN` | Expo access token used to authenticate to the Expo Push API. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Jarvis-owned Google app; unset → `/oauth/token?provider=google` answers 503. |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Jarvis-owned Microsoft app (authority `common`); unset → 503. |
 
 Optional (rate limiting, alerting, port) are documented in `.env.example`.
 
