@@ -13,7 +13,10 @@ without exposing the home network.
 - **Rate limiting** — in-memory per-household / per-token / burst limits with abuse
   escalation. No database; all state is in memory and resets on restart.
 - **OAuth bounce** — `/oauth/bounce` 302-redirects provider callbacks to the app's custom
-  scheme (e.g. `jarvis://auth-complete`) so self-hosted installs can use HTTPS redirect URIs.
+  scheme (e.g. `jarvis://auth-complete`) or a home's http(s) callback, so self-hosted installs
+  can use HTTPS redirect URIs.
+- **OAuth token exchange** — `/oauth/token` exchanges PKCE codes and refreshes tokens for the
+  Jarvis-owned Google and Microsoft apps, so no home holds a client secret.
 
 See [CLAUDE.md](CLAUDE.md) for the full API surface, rate-limit tables, and architecture diagrams.
 
@@ -48,6 +51,8 @@ See `.env.example` for the full list. Required:
 |----------|---------|
 | `RELAY_JWT_SECRET` | Shared secret for signing / validating household JWTs (must match `jarvis-notifications`). |
 | `EXPO_ACCESS_TOKEN` | Expo access token used to authenticate to the Expo Push API. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Jarvis-owned Google app; unset → `/oauth/token?provider=google` answers 503. |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Jarvis-owned Microsoft app (authority `common`); unset → 503. |
 
 Optional (rate limiting, alerting, port) are documented in `.env.example`.
 

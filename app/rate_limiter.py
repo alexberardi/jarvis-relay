@@ -45,6 +45,7 @@ class RateLimiter:
         self._burst_buckets: dict[str, RateBucket] = {}
         self._household_state: dict[str, HouseholdRateState] = {}
         self._ip_register_buckets: dict[str, RateBucket] = {}
+        self._ip_oauth_token_buckets: dict[str, RateBucket] = {}
 
     def _get_state(self, household_id: str) -> HouseholdRateState:
         if household_id not in self._household_state:
@@ -163,6 +164,15 @@ class RateLimiter:
     def record_register(self, ip: str) -> None:
         """Record a successful /v1/register call for the given IP."""
         self._get_or_create(self._ip_register_buckets, ip, 3600).add()
+
+    def check_oauth_token_limit(self, ip: str) -> bool:
+        """Check per-IP rate limit for /oauth/token. Returns True if allowed."""
+        bucket = self._get_or_create(self._ip_oauth_token_buckets, ip, 3600)
+        return bucket.count_in_window(3600) + 1 <= get_settings().rate_limit_oauth_token_per_ip_per_hour
+
+    def record_oauth_token(self, ip: str) -> None:
+        """Record a /oauth/token call for the given IP."""
+        self._get_or_create(self._ip_oauth_token_buckets, ip, 3600).add()
 
 
 # Module-level singleton

@@ -87,17 +87,49 @@ class TestOAuthBounce:
         resp = client.get(f"/oauth/bounce?code=abc&state={raw}")
         assert resp.status_code == 400
 
-    def test_rejects_http_scheme(self, client: TestClient):
-        state = _encode_state("csrf123", "http://evil.com/steal")
+    def test_redirects_to_home_https(self, client: TestClient):
+        cb = "https://home.example/api/v0/accounts/oauth/callback"
+        state = _encode_state("csrf123", cb)
         resp = client.get(f"/oauth/bounce?code=abc&state={state}")
-        assert resp.status_code == 400
-        assert "custom scheme" in resp.json()["detail"]
+        assert resp.status_code == 302
+        assert resp.headers["location"] == f"{cb}?code=abc&state=csrf123"
 
-    def test_rejects_https_scheme(self, client: TestClient):
-        state = _encode_state("csrf123", "https://evil.com/steal")
+    def test_redirects_to_lan_http(self, client: TestClient):
+        cb = "http://192.168.1.20:7701/gw/api/v0/accounts/oauth/callback"
+        state = _encode_state("csrf123", cb)
+        resp = client.get(f"/oauth/bounce?code=abc&state={state}")
+        assert resp.status_code == 302
+        assert resp.headers["location"] == f"{cb}?code=abc&state=csrf123"
+
+    @pytest.mark.parametrize("bad", [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "ftp://home.example/x",
+        "https://user:pw@home.example/cb",
+        "https://user@home.example/cb",
+        "http:///nohost",
+        "https://home.example/cb#frag",
+        "https://home.example/c b",
+        "https://home.example/cb\r\nX: y",
+        "//home.example/cb",
+        "relative/path",
+        "http://[::1/cb",
+    ])
+    def test_rejects_bad_redirects(self, client: TestClient, bad: str):
+        state = _encode_state("csrf123", bad)
         resp = client.get(f"/oauth/bounce?code=abc&state={state}")
         assert resp.status_code == 400
-        assert "custom scheme" in resp.json()["detail"]
+
+    def test_rejects_oversize_state(self, client: TestClient):
+        state = _encode_state("x" * 4000, "https://home.example/cb")
+        resp = client.get(f"/oauth/bounce?code=abc&state={state}")
+        assert resp.status_code == 400
+
+    def test_rejects_non_string_fields(self, client: TestClient):
+        raw = base64.urlsafe_b64encode(json.dumps({"t": 1, "r": ["x"]}).encode()).decode()
+        resp = client.get(f"/oauth/bounce?code=abc&state={raw}")
+        assert resp.status_code == 400
 
     def test_rejects_unknown_custom_scheme(self, client: TestClient):
         state = _encode_state("csrf123", "evilapp://callback")

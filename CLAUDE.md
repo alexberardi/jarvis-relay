@@ -3,7 +3,8 @@
 Stateless cloud relay for Jarvis self-hosted installations. Two responsibilities:
 
 1. **Push notifications** — Receives push requests from `jarvis-notifications`, validates household JWTs, applies rate limiting, forwards to Expo Push API for APNs/FCM delivery.
-2. **OAuth bounce** — Receives OAuth provider callbacks (e.g., Google) at an HTTPS endpoint and 302-redirects to `jarvis://auth-complete` so the mobile app intercepts the auth code. No tokens are exchanged — just a URL redirect. This solves the self-hosted OAuth problem where providers require HTTPS redirect URIs.
+2. **OAuth bounce** — Receives OAuth provider callbacks (e.g., Google) at an HTTPS endpoint and 302-redirects to the target in the state: `jarvis://auth-complete` (mobile app) or a home's Jarvis callback (its public https URL or LAN http URL). This solves the self-hosted OAuth problem where providers require HTTPS redirect URIs.
+3. **OAuth token exchange** — `POST /oauth/token?provider=google|microsoft` does the code-for-token exchange (PKCE required) and refresh for the Jarvis-owned apps, so no home holds a client secret (`GOOGLE_CLIENT_ID/SECRET`, `MICROSOFT_CLIENT_ID/SECRET`; Microsoft authority `common`). Form-encoded body as golang.org/x/oauth2 sends it; returns the provider's JSON as is. `GET /oauth/token?provider=p` is jarvisd's liveness probe (200 configured, 503 not configured). Logs name only provider, grant and status. Per-IP rate limit `RATE_LIMIT_OAUTH_TOKEN_PER_IP_PER_HOUR` (default 600).
 
 ## Architecture
 
@@ -49,7 +50,9 @@ docker run -p 8080:8080 --env-file .env jarvis-notifications-relay
 | GET | `/health` | None | Health check |
 | POST | `/v1/register` | None | Mint a household JWT for a self-hosted install (rate-limited per IP) |
 | POST | `/v1/send` | Household JWT | Forward push notifications to Expo |
-| GET | `/oauth/bounce` | None | Redirect OAuth callback to mobile app custom scheme |
+| GET | `/oauth/bounce` | None | Redirect OAuth callback to mobile app custom scheme or a home's http(s) callback |
+| POST | `/oauth/token?provider=` | None (rate-limited per IP) | Code (PKCE) / refresh token exchange with Google or Microsoft |
+| GET | `/oauth/token?provider=` | None | Liveness probe: 200 configured, 503 not configured |
 
 ### POST /v1/register
 

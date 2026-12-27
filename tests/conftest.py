@@ -24,6 +24,11 @@ def _test_settings() -> Settings:
         CONSECUTIVE_429_ALERT_THRESHOLD=3,
         CONSECUTIVE_429_SUSPEND_THRESHOLD=10,
         SUSPENSION_COOLDOWN_HOURS=1,
+        RATE_LIMIT_OAUTH_TOKEN_PER_IP_PER_HOUR=5,
+        GOOGLE_CLIENT_ID="google-test-id",
+        GOOGLE_CLIENT_SECRET="google-test-secret-XYZ",
+        MICROSOFT_CLIENT_ID="ms-test-id",
+        MICROSOFT_CLIENT_SECRET="ms-test-secret-ABC",
     )
 
 
@@ -48,12 +53,14 @@ def reset_rate_limiter():
     rate_limiter._burst_buckets.clear()
     rate_limiter._household_state.clear()
     rate_limiter._ip_register_buckets.clear()
+    rate_limiter._ip_oauth_token_buckets.clear()
     yield
     rate_limiter._household_buckets.clear()
     rate_limiter._token_buckets.clear()
     rate_limiter._burst_buckets.clear()
     rate_limiter._household_state.clear()
     rate_limiter._ip_register_buckets.clear()
+    rate_limiter._ip_oauth_token_buckets.clear()
 
 
 @pytest.fixture
